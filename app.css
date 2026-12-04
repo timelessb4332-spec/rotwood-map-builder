@@ -1,4 +1,4 @@
-:root{--bg:#111317;--panel:#171a20;--panel2:#1e222a;--line:#2a2f39;--text:#e6e8ec;--mute:#8b93a3;--acc:#d9a441;--acc2:#5fb3a1;--top:46px;--catW:300px;--inspW:310px}
+:root{--bg:#111317;--panel:#171a20;--panel2:#1e222a;--line:#2a2f39;--text:#e6e8ec;--mute:#8b93a3;--acc:#d9a441;--acc2:#5fb3a1;--top:40px;--catW:300px;--inspW:310px}
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:13px/1.35 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden;-webkit-tap-highlight-color:transparent}
 button,select,input{font:inherit;color:inherit}
@@ -69,19 +69,42 @@ h4{margin:2px 0 0;font-size:11px;color:var(--mute);text-transform:uppercase;lett
 #ghost{position:fixed;left:0;top:0;pointer-events:none;z-index:50;opacity:.85;transform:translate(-50%,-60%)}
 #ghost canvas{width:64px;height:64px;image-rendering:pixelated;filter:drop-shadow(0 4px 8px #000a)}
 #toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:#232833;border:1px solid var(--line);padding:8px 14px;border-radius:10px;z-index:60}
-/* phones in landscape */
-@media (max-width:1100px){
-  :root{--catW:236px;--inspW:270px;--top:44px}
-  .brand{display:none}
-  .grp+.grp{padding-left:5px}
-  #inspector{position:absolute;right:0;top:0;bottom:0;z-index:10;box-shadow:-10px 0 30px #0007}
-  .grid{grid-template-columns:repeat(auto-fill,minmax(66px,1fr))}
-  .tile canvas{width:58px;height:58px}
-  button{padding:0 8px}
-}
-#selbar{position:absolute;left:50%;bottom:10px;transform:translateX(-50%);display:flex;gap:6px;background:#171a20ee;border:1px solid var(--line);border-radius:12px;padding:6px;z-index:5}
-#selbar button{height:38px}
+#selbar{position:absolute;left:50%;bottom:8px;transform:translateX(-50%);display:flex;gap:4px;background:#171a20dd;border:1px solid var(--line);border-radius:12px;padding:4px;z-index:5}
+#selbar button{height:34px;width:38px;padding:0;font-size:16px}
 button.danger{color:#ff8e8e}
 #selbar[hidden],#toast[hidden],#ghost[hidden]{display:none}
 .tile .cv{height:72px;display:flex;align-items:center;justify-content:center}
 .pop[hidden]{display:none}
+
+/* compact toolbar */
+button.tb{width:34px;padding:0;display:flex;align-items:center;justify-content:center;gap:5px}
+button.tb i{font-style:normal;font-size:17px;line-height:1}
+button.tb b{display:none;font-weight:500}
+#top button{height:32px}#top button.ic{width:34px}
+#btnSim.on{background:#1d2a25;border-color:var(--acc2);color:#9be3d0}
+.prow{display:flex;gap:6px;align-items:center}.prow>*{flex:1}.prow label.sel{justify-content:space-between}
+.pop{max-height:calc(100% - 52px);overflow-y:auto}
+.pop button{height:36px}
+.prow button{text-align:center;border:1px solid var(--line);background:var(--panel2)}
+.prow button.on{background:#2b2618;border-color:var(--acc)}
+.cat-top{display:flex;gap:6px;align-items:center}
+#catClose{display:none;flex:none;width:34px;height:34px}
+#scrim{display:none;position:absolute;inset:0;z-index:12;background:#0005}
+#top .tb.poke-on,#top .tb.on{background:#2b2618;border-color:var(--acc);color:#f4d38b}
+body.dragHide #catalog{opacity:0;pointer-events:none}
+body.dragHide #scrim{display:none!important}
+@media (min-width:1101px) and (orientation:landscape){
+  button.tb{width:auto;padding:0 10px}button.tb b{display:inline}
+  .brand{display:none}
+}
+/* narrow / portrait: the map gets the whole screen; panels are slide-over drawers */
+body.narrow #catalog,body.narrow #inspector{position:absolute;top:0;bottom:0;z-index:15;margin:0!important;transition:transform .2s,visibility 0s;box-shadow:0 0 30px #000a}
+body.narrow #catalog{left:0;width:min(88vw,340px)}
+body.narrow #inspector{right:0;width:min(88vw,340px)}
+body.narrow.noCat #catalog{transform:translateX(-105%);visibility:hidden;transition:transform .2s,visibility 0s .2s}
+body.narrow.noInsp #inspector{transform:translateX(105%);visibility:hidden;transition:transform .2s,visibility 0s .2s}
+body.narrow:not(.noCat) #scrim,body.narrow:not(.noInsp) #scrim{display:block}
+body.narrow #catClose{display:block}
+body.narrow #status{display:none}
+body.narrow .grid{grid-template-columns:repeat(auto-fill,minmax(72px,1fr))}
+body.narrow .pop{position:fixed;right:6px;top:calc(var(--top) + 2px);width:min(86vw,300px)}

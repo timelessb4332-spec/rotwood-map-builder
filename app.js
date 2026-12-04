@@ -532,7 +532,8 @@ window.addEventListener('pointermove', ev => {
   if (!dpend || ev.pointerId !== dpend.pid) return;
   if (!dpend.moved && Math.hypot(ev.clientX - dpend.x, ev.clientY - dpend.y) > 8) {
     dpend.moved = true; const e = byId[dpend.id];
-    if (!e.placeable) { dpend = null; return; }
+    if (isNar()) document.body.classList.add('dragHide');
+    if (!e.placeable) { dpend = null; document.body.classList.remove('dragHide'); return; }
     const st = pick && pick.e.id === e.id ? pick.st : defState(e); drag = { e, st, flip: 0 };
     const g = $('#ghost'), gc = g.querySelector('canvas'), gx = gc.getContext('2d'); gx.clearRect(0, 0, 64, 64); drawBox(gx, e, st, clockT, 64, 64, false); g.hidden = false;
   }
@@ -544,13 +545,19 @@ window.addEventListener('pointermove', ev => {
 });
 function dragEnd(ev) {
   if (!dpend || ev.pointerId !== dpend.pid) return;
-  const d = dpend; dpend = null;
-  if (!d.moved) { const e = byId[d.id]; setPick(e); setInsp(e, pick ? pick.st : defState(e), null); if (e.placeable) setTool('stamp'); sel = null; updateSelbar(); document.body.classList.remove('noInsp'); return; }
+  const d = dpend; dpend = null; const nar = isNar();
+  document.body.classList.remove('dragHide');
+  if (!d.moved) {
+    const e = byId[d.id]; setPick(e); setInsp(e, pick ? pick.st : defState(e), null); if (e.placeable) setTool('stamp'); sel = null; updateSelbar();
+    if (nar) { document.body.classList.add('noCat'); toast('Tap or drag on the map to place ' + e.name); } else document.body.classList.remove('noInsp');
+    return;
+  }
   if (!drag) return; const dr = drag; drag = null; $('#ghost').hidden = true;
   if (hover) {
     const e = dr.e, lvl = lvlFor(e), [lx, ly] = locOf(hover.x, hover.y, e, lvl), res = placeSnap(e, lx, ly), before = snapS();
     const it = placeItem(res, dr.st, lvl, dr.flip); pushHist(before); setPick(e, dr.st);
-    if (it) { select(it.uid); document.body.classList.remove('noInsp'); } else setInsp(e, dr.st, null);
+    if (it) { select(it.uid); if (!nar) document.body.classList.remove('noInsp'); } else setInsp(e, dr.st, null);
+    if (nar) document.body.classList.add('noCat');
     toast(`Placed ${e.name} at ${res.cx},${res.cy}`);
   }
   hover = null; updateSelbar();
@@ -564,9 +571,26 @@ $('#btnUndo').onclick = undo; $('#btnRedo').onclick = redoF;
 const tog = (id, get, set) => { $(id).onclick = () => { set(!get()); $(id).classList.toggle('on', get()); }; };
 tog('#btnGrid', () => showGrid, v => showGrid = v); tog('#btnRoof', () => showRoof, v => showRoof = v); tog('#btnNight', () => night, v => night = v);
 $('#storey').onchange = ev => storey = +ev.target.value;
-$('#btnCat').onclick = () => document.body.classList.toggle('noCat');
-$('#btnInsp').onclick = () => document.body.classList.toggle('noInsp');
+const isNar = () => document.body.classList.contains('narrow');
+const mqNarrow = matchMedia('(max-width:1100px), (orientation: portrait)');
+function applyNarrow() {
+  const n = mqNarrow.matches;
+  document.body.classList.toggle('narrow', n);
+  if (n) document.body.classList.add('noCat', 'noInsp');
+  else document.body.classList.remove('noCat');
+}
+$('#btnCat').onclick = () => { const b = document.body.classList; b.toggle('noCat'); if (isNar() && !b.contains('noCat')) b.add('noInsp'); };
+$('#btnInsp').onclick = () => { const b = document.body.classList; b.toggle('noInsp'); if (isNar() && !b.contains('noInsp')) b.add('noCat'); };
+$('#catClose').onclick = () => document.body.classList.add('noCat');
+$('#scrim').addEventListener('pointerdown', () => document.body.classList.add('noCat', 'noInsp'));
 $('#btnFit').onclick = fit;
+function focusActors() {
+  const pts = S.items.filter(i => { const e = byId[i.id]; return e && (e.category === 'Zombies' || e.category === 'Characters'); }).map(i => c2w(i.cx, i.cy));
+  if (!pts.length) return;
+  const W = stage.clientWidth, H = stage.clientHeight;
+  const mx = pts.reduce((a, p) => a + p[0], 0) / pts.length, my = pts.reduce((a, p) => a + p[1], 0) / pts.length - 20;
+  cam.z = Math.max(.85, Math.min(cam.z, W < H ? 1.15 : 1.25)); cam.x = W / 2 - mx * cam.z; cam.y = H / 2 - my * cam.z;
+}
 function bounds() {
   let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
   for (const d of getDraw()) { if (d.roof && !showRoof) continue; const [x, y, w, h] = dRect(d); x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x + w); y1 = Math.max(y1, y + h); }
@@ -583,7 +607,7 @@ window.addEventListener('keydown', ev => {
   if ((ev.ctrlKey || ev.metaKey) && k === 'z') { ev.shiftKey ? redoF() : undo(); ev.preventDefault(); return; }
   if ((ev.ctrlKey || ev.metaKey) && k === 'y') { redoF(); ev.preventDefault(); return; }
   if (ev.ctrlKey || ev.metaKey) return;
-  if (k === 'v') setTool('select'); else if (k === 'b') setTool('stamp'); else if (k === 'e') setTool('erase'); else if (k === 'h') setTool('pan');
+  if (k === 'v') setTool('select'); else if (k === 'b') setTool('stamp'); else if (k === 'e') setTool('erase'); else if (k === 'h') setTool('pan'); else if (k === 'k') setTool('poke');
   else if (k === 'r') rotateCur(); else if (k === 'f') mirrorCur(); else if (k === 'g') $('#btnGrid').click(); else if (k === 'n') $('#btnNight').click();
   else if (k === 'c') $('#btnCat').click(); else if (k === 'i') $('#btnInsp').click();
   else if (k === 'delete' || k === 'backspace') deleteSel();
@@ -616,13 +640,13 @@ const fileMenu = $('#fileMenu');
 $('#btnFile').onclick = ev => { fileMenu.hidden = !fileMenu.hidden; ev.stopPropagation(); };
 document.addEventListener('pointerdown', ev => { if (!fileMenu.hidden && !ev.target.closest('#fileMenu,#btnFile')) fileMenu.hidden = true; });
 fileMenu.addEventListener('click', ev => {
-  const b = ev.target.closest('button'); if (!b) return; fileMenu.hidden = true; const a = b.dataset.act, before = snapS();
+  const b = ev.target.closest('button'); if (!b || !b.dataset.act) return; fileMenu.hidden = true; const a = b.dataset.act, before = snapS();
   if (a === 'save') { localStorage.setItem(LS_MAP, JSON.stringify(toJSON())); toast('Saved to this browser'); }
   else if (a === 'load') { const s = localStorage.getItem(LS_MAP); if (!s) return toast('No saved map yet'); fromJSON(JSON.parse(s)); hist.push(before); toast('Loaded'); }
   else if (a === 'exportJson') download('rotwood-zombie-city-map.json', new Blob([JSON.stringify(toJSON(), null, 1)], { type: 'application/json' }));
   else if (a === 'importJson') $('#fileIn').click();
   else if (a === 'exportPng') exportPng();
-  else if (a === 'demo') { demo(); hist.push(before); fit(); }
+  else if (a === 'demo') { demo(); hist.push(before); fit(); if (isNar()) focusActors(); }
   else if (a === 'clear') { S = { tiles: {}, items: [], uid: 1 }; ver++; hist.push(before); select(null); }
   dirtyAuto();
 });
@@ -679,9 +703,10 @@ function loop(ts) {
 buildCatSelect(); buildCatalog();
 let loaded = false; try { const s = localStorage.getItem(LS_AUTO); if (s) { fromJSON(JSON.parse(s)); loaded = true; } } catch (e) {}
 if (!loaded) demo();
-resize(); fit(); setTool('select'); renderInsp();
-if (matchMedia('(max-width:1100px)').matches) document.body.classList.add('noInsp');
-const hint = $('#hint'); hint.textContent = 'Drag assets from the catalog onto the grid · wheel/pinch to zoom · drag empty space to pan'; hint.classList.add('show'); setTimeout(() => hint.classList.remove('show'), 5000);
-window.AB = { manifest: man, get state() { return S; }, cam, byId, placeSnap, c2w, cellToScreen: (cx, cy, l = 0) => { const [x, y] = c2w(cx, cy), r = cv.getBoundingClientRect(); return { x: r.left + cam.x + x * cam.z, y: r.top + cam.y + (y - 48 * l) * cam.z }; }, imgErrors, get clock() { return clockT; }, demo, setTool, frameSpec, snapS };
+applyNarrow(); mqNarrow.addEventListener('change', () => { applyNarrow(); resize(); });
+resize(); fit(); if (isNar()) focusActors(); setTool('select'); renderInsp();
+const hint = $('#hint'); hint.textContent = isNar() ? '☰ opens the asset catalog · drag people to move them · double-tap a piece to poke it' : 'Drag assets from the catalog onto the grid · drag people to move them · wheel/pinch to zoom';
+hint.classList.add('show'); setTimeout(() => hint.classList.remove('show'), 6500);
+window.AB = { manifest: man, get state() { return S; }, cam, byId, placeSnap, c2w, cellToScreen: (cx, cy, l = 0) => { const [x, y] = c2w(cx, cy), r = cv.getBoundingClientRect(); return { x: r.left + cam.x + x * cam.z, y: r.top + cam.y + (y - 48 * l) * cam.z }; }, imgErrors, get clock() { return clockT; }, demo, setTool, frameSpec, snapS, isNar, applyNarrow, ver: 'map-builder-ui-v2' };
 requestAnimationFrame(loop);
 })();

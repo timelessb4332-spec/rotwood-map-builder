@@ -4,51 +4,55 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="theme-color" content="#111317">
-<title>Rotwood · Zombie City Asset Builder</title>
+<title>Rotwood · Zombie City Map Builder</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
 <header id="top">
-  <button id="btnCat" class="ic" title="Toggle catalog (C)">☰</button>
-  <div class="brand">Asset Builder <span>Zombie City · Rotwood</span></div>
+  <button id="btnCat" class="ic" title="Assets (C)" aria-label="Assets">☰</button>
   <div class="grp" id="tools">
-    <button data-tool="select" class="on" title="Select / move (V)">Select</button>
-    <button data-tool="stamp" title="Place / paint the picked asset (B)">Place</button>
-    <button data-tool="erase" title="Erase (E)">Erase</button>
-    <button data-tool="pan" title="Pan (H)">Pan</button>
+    <button data-tool="select" class="on tb" title="Select / move / pick people up (V)"><i>↖</i><b>Select</b></button>
+    <button data-tool="stamp" class="tb" title="Place the picked asset (B)"><i>＋</i><b>Place</b></button>
+    <button data-tool="erase" class="tb" title="Erase (E)"><i>⌫</i><b>Erase</b></button>
+    <button data-tool="pan" class="tb" title="Pan (H)"><i>✥</i><b>Pan</b></button>
+    <button data-tool="poke" class="tb" title="Poke: tap a piece to make it react (K) — or double-tap any piece"><i>☝</i><b>Poke</b></button>
   </div>
-  <div class="grp">
-    <button id="btnUndo" title="Undo (Ctrl+Z)">↶</button>
-    <button id="btnRedo" title="Redo (Ctrl+Shift+Z)">↷</button>
-  </div>
-  <div class="grp">
-    <label class="sel" title="Storey you place on">Storey <select id="storey"><option>0</option><option>1</option><option>2</option></select></label>
-    <button id="btnGrid" class="on" title="Grid (G)">Grid</button>
-    <button id="btnRoof" class="on" title="Show roofs">Roofs</button>
-    <button id="btnNight" title="Day / night (N)">Night</button>
-    <button id="btnFit" title="Fit map to view">Fit</button>
-  </div>
+  <button id="btnSim" class="ic on" title="Pause / play the zombies and survivors (P)" aria-label="Pause">❚❚</button>
   <div class="spacer"></div>
   <div class="grp menu">
-    <button id="btnFile">File ▾</button>
+    <button id="btnFile" class="ic" title="More" aria-label="More">⋯</button>
     <div id="fileMenu" class="pop" hidden>
+      <div class="prow">
+        <button id="btnUndo" title="Undo (Ctrl+Z)">↶ Undo</button>
+        <button id="btnRedo" title="Redo (Ctrl+Shift+Z)">↷ Redo</button>
+      </div>
+      <div class="prow">
+        <label class="sel" title="Storey you place on">Storey <select id="storey"><option>0</option><option>1</option><option>2</option></select></label>
+        <button id="btnFit" title="Fit map to view">Fit view</button>
+      </div>
+      <div class="prow">
+        <button id="btnGrid" class="on" title="Grid (G)">Grid</button>
+        <button id="btnRoof" class="on" title="Show roofs">Roofs</button>
+        <button id="btnNight" title="Day / night (N)">Night</button>
+      </div>
+      <hr>
       <button data-act="save">Save to this browser</button>
       <button data-act="load">Load saved map</button>
       <button data-act="exportJson">Export JSON</button>
       <button data-act="importJson">Import JSON…</button>
       <button data-act="exportPng">Export PNG</button>
       <hr>
-      <button data-act="demo">Load demo street</button>
+      <button data-act="demo">Reset demo street</button>
       <button data-act="clear">New empty map</button>
     </div>
   </div>
-  <button id="btnInsp" class="ic" title="Toggle inspector (I)">ⓘ</button>
+  <button id="btnInsp" class="ic" title="Inspector (I)" aria-label="Inspector">ⓘ</button>
 </header>
 <main>
   <aside id="catalog">
     <div class="cat-head">
-      <input id="search" type="search" placeholder="Search assets…" autocomplete="off">
+      <div class="cat-top"><input id="search" type="search" placeholder="Search assets…" autocomplete="off"><button id="catClose" class="ic small" aria-label="Close">✕</button></div>
       <div class="chips" id="packChips">
         <button data-pack="all" class="on">All</button>
         <button data-pack="zc">Zombie City</button>
@@ -66,9 +70,10 @@
   <section id="stage">
     <canvas id="map"></canvas>
     <div id="hint"></div>
-    <div id="selbar" hidden><button data-sb="rot">↻ Rotate</button><button data-sb="mir">⇋ Mirror</button><button data-sb="del" class="danger">Delete</button></div>
+    <div id="selbar" hidden><button data-sb="rot" title="Rotate (R)">↻</button><button data-sb="mir" title="Mirror (F)">⇋</button><button data-sb="del" class="danger" title="Delete">✕</button></div>
     <div id="status"></div>
   </section>
+  <div id="scrim"></div>
   <aside id="inspector">
     <div class="insp-head"><span id="inspTitle">Inspector</span><button id="inspClose" class="ic small">✕</button></div>
     <div id="inspBody"><p class="muted">Pick an asset in the catalog or tap a piece on the map.</p></div>

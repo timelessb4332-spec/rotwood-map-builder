@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#111317">
+<title>Rotwood · Zombie City Asset Builder</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header id="top">
+  <button id="btnCat" class="ic" title="Toggle catalog (C)">☰</button>
+  <div class="brand">Asset Builder <span>Zombie City · Rotwood</span></div>
+  <div class="grp" id="tools">
+    <button data-tool="select" class="on" title="Select / move (V)">Select</button>
+    <button data-tool="stamp" title="Place / paint the picked asset (B)">Place</button>
+    <button data-tool="erase" title="Erase (E)">Erase</button>
+    <button data-tool="pan" title="Pan (H)">Pan</button>
+  </div>
+  <div class="grp">
+    <button id="btnUndo" title="Undo (Ctrl+Z)">↶</button>
+    <button id="btnRedo" title="Redo (Ctrl+Shift+Z)">↷</button>
+  </div>
+  <div class="grp">
+    <label class="sel" title="Storey you place on">Storey <select id="storey"><option>0</option><option>1</option><option>2</option></select></label>
+    <button id="btnGrid" class="on" title="Grid (G)">Grid</button>
+    <button id="btnRoof" class="on" title="Show roofs">Roofs</button>
+    <button id="btnNight" title="Day / night (N)">Night</button>
+    <button id="btnFit" title="Fit map to view">Fit</button>
+  </div>
+  <div class="spacer"></div>
+  <div class="grp menu">
+    <button id="btnFile">File ▾</button>
+    <div id="fileMenu" class="pop" hidden>
+      <button data-act="save">Save to this browser</button>
+      <button data-act="load">Load saved map</button>
+      <button data-act="exportJson">Export JSON</button>
+      <button data-act="importJson">Import JSON…</button>
+      <button data-act="exportPng">Export PNG</button>
+      <hr>
+      <button data-act="demo">Load demo street</button>
+      <button data-act="clear">New empty map</button>
+    </div>
+  </div>
+  <button id="btnInsp" class="ic" title="Toggle inspector (I)">ⓘ</button>
+</header>
+<main>
+  <aside id="catalog">
+    <div class="cat-head">
+      <input id="search" type="search" placeholder="Search assets…" autocomplete="off">
+      <div class="chips" id="packChips">
+        <button data-pack="all" class="on">All</button>
+        <button data-pack="zc">Zombie City</button>
+        <button data-pack="rw">Rotwood</button>
+      </div>
+      <div class="row2">
+        <select id="catSel"><option value="">All categories</option></select>
+        <label class="chk"><input type="checkbox" id="animOnly"> Animated</label>
+        <label class="chk"><input type="checkbox" id="animThumbs" checked> Play</label>
+      </div>
+      <div class="count" id="catCount"></div>
+    </div>
+    <div id="catList"></div>
+  </aside>
+  <section id="stage">
+    <canvas id="map"></canvas>
+    <div id="hint"></div>
+    <div id="selbar" hidden><button data-sb="rot">↻ Rotate</button><button data-sb="mir">⇋ Mirror</button><button data-sb="del" class="danger">Delete</button></div>
+    <div id="status"></div>
+  </section>
+  <aside id="inspector">
+    <div class="insp-head"><span id="inspTitle">Inspector</span><button id="inspClose" class="ic small">✕</button></div>
+    <div id="inspBody"><p class="muted">Pick an asset in the catalog or tap a piece on the map.</p></div>
+  </aside>
+</main>
+<div id="ghost" hidden><canvas width="64" height="64"></canvas></div>
+<div id="toast" hidden></div>
+<input type="file" id="fileIn" accept="application/json,.json" hidden>
+<script src="app.js"></script>
+</body>
+</html>

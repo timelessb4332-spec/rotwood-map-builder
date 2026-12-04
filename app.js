@@ -9,7 +9,7 @@ const DIRN = ['E', 'SE', 'S', 'SW', 'W', 'NW', 'N', 'NE'];
 const CAT_ORDER = ['Ground tiles', 'Upper floor tiles', 'Roof tiles', 'Walls & doors', 'Roofs', 'Structure', 'Interior props', 'Exterior props', 'Nature', 'Vehicles', 'Characters', 'Zombies', 'Survivor layers', 'Corpses', 'Decals', 'FX', 'Lights', 'UI'];
 const FINE = new Set(['Vehicles', 'Decals', 'Corpses', 'FX', 'Lights']);
 const PACKS = { zc: 'Zombie City', rw: 'Rotwood' };
-const LS_MAP = 'rzc-asset-builder-map-v1', LS_AUTO = 'rzc-asset-builder-autosave-v1';
+const LS_MAP = 'rzc-asset-builder-map-v1', LS_AUTO = 'rzc-asset-builder-autosave-v2';
 
 const man = await (await fetch('manifest.json')).json();
 const A = man.assets, byId = Object.create(null);
@@ -105,9 +105,278 @@ const cam = { x: 0, y: 0, z: 2 };
 let tool = 'select', pick = null, sel = null, storey = 0, showGrid = true, showRoof = true, night = false;
 let hover = null, drag = null, clockT = 0, autosaveT = 0;
 const TST = { anim: 'still' };
+
+/* ---------- street sim (wander / chase / flee, poke, pick-up) ---------- */
+const sim = { on: true, act: new Map(), W: null, Wv: -1, held: 0, fx: new Map(), bumpAt: new Map() };
+function isZombieE(e) { return !!(e && e.category === 'Zombies' && e.kind === 'character' && !/prone|window|react/.test(e.name)); }
+function isHumanE(e) { return !!(e && e.category === 'Characters' && e.kind === 'character' && !/prone|window|climb|clear_glass/.test(e.name)); }
+function isActorE(e) { return isZombieE(e) || isHumanE(e); }
+function fxOn(uid) {
+  const x = sim.fx.get(uid);
+  if (!x) return null;
+  if (clockT >= x.t0 + x.dur) { sim.fx.delete(uid); return null; }
+  return x;
+}
+function poke(uid, dur) {
+  const it = S.items.find(i => i.uid === uid); if (!it) return;
+  const e = byId[it.id]; if (!e) return;
+  sim.fx.set(uid, { t0: clockT, dur: dur == null ? 3 : dur });
+  if (e.frameMode === 'state') { it.st.cycle = true; it.st.fps = it.st.fps || 6; }
+}
+function doorKind(e) {
+  if (!e || e.anchor.type !== 'edge') return 0;
+  const n = e.name || e.id;
+  if (!/door/.test(n) || /doorframe|boards|_damage|_thump/.test(n)) return 0;
+  if (/_open/.test(n)) return 2;
+  if (/_closed/.test(n)) return 1;
+  return 0;
+}
+function wallBlocks(e) {
+  if (!e || e.anchor.type !== 'edge') return false;
+  if (doorKind(e) === 2) return false;
+  if (e.kind === 'wall' || e.category === 'Walls & doors') return !/doorframe/.test(e.name || '');
+  return false;
+}
+function buildWorld() {
+  const edge = { px: new Map(), py: new Map() }, walls = { px: new Map(), py: new Map() };
+  const doors = [], floors = new Set(), interior = new Set();
+  const IN = /wood|kitchen|concrete|carpet|bathroom|linoleum|interior/, OUT = /grass|road|sidewalk|dirt|gravel|asphalt|parking/;
+  for (const k in S.tiles) {
+    const e = byId[S.tiles[k]]; if (!e) continue;
+    const [l, cx, cy, layer] = k.split('|'); if (layer !== 'f') continue;
+    const fk = l + ',' + (+cx) + ',' + (+cy); floors.add(fk);
+    const n = e.name || ''; if (IN.test(n) && !OUT.test(n)) interior.add(fk);
+  }
+  for (const it of S.items) {
+    const e = byId[it.id]; if (!e || e.anchor.type !== 'edge') continue;
+    const key = it.l + ',' + it.cx + ',' + it.cy, side = e.anchor.edge === 'py' ? 'py' : 'px';
+    edge[side].set(key, it);
+    if (doorKind(e)) doors.push(it);
+    if (wallBlocks(e)) walls[side].set(key, it);
+  }
+  const houses = new Map(); let hid = 1;
+  const dirs = [[1, 0, 'px', 0, 0], [-1, 0, 'px', -1, 0], [0, 1, 'py', 0, 0], [0, -1, 'py', 0, -1]];
+  for (const ck of interior) {
+    if (houses.has(ck)) continue;
+    const id = hid++, q = [ck]; houses.set(ck, id);
+    for (let i = 0; i < q.length; i++) {
+      const [l, x, y] = q[i].split(',').map(Number);
+      for (const [dx, dy, side, ox, oy] of dirs) {
+        const nk = l + ',' + (x + dx) + ',' + (y + dy); if (!interior.has(nk) || houses.has(nk)) continue;
+        if (walls[side].has(l + ',' + (x + ox) + ',' + (y + oy))) continue;
+        houses.set(nk, id); q.push(nk);
+      }
+    }
+  }
+  sim.W = { edge, walls, doors, floors, interior, houses };
+  sim.Wv = ver;
+  return sim.W;
+}
+function world() { if (!sim.W || sim.Wv !== ver) buildWorld(); return sim.W; }
+function blockedEdge(side, l, cx, cy, allowDoor) {
+  const it = world().edge[side].get(l + ',' + cx + ',' + cy); if (!it) return false;
+  const e = byId[it.id]; if (allowDoor && doorKind(e)) return false; return wallBlocks(e);
+}
+function crossesWall(l, x0, y0, x1, y1, allowDoor) {
+  const eps = 1e-5;
+  if (Math.abs(x1 - x0) > eps) {
+    const dir = Math.sign(x1 - x0);
+    let x = dir > 0 ? Math.floor(x0 + .5 + eps) + .5 : Math.ceil(x0 - .5 - eps) - .5;
+    while ((dir > 0 && x <= x1 + eps) || (dir < 0 && x >= x1 - eps)) {
+      const t = (x - x0) / (x1 - x0), y = y0 + (y1 - y0) * t;
+      if (t >= -eps && t <= 1 + eps && blockedEdge('px', l, Math.floor(x), Math.round(y), allowDoor)) return true;
+      x += dir;
+    }
+  }
+  if (Math.abs(y1 - y0) > eps) {
+    const dir = Math.sign(y1 - y0);
+    let y = dir > 0 ? Math.floor(y0 + .5 + eps) + .5 : Math.ceil(y0 - .5 - eps) - .5;
+    while ((dir > 0 && y <= y1 + eps) || (dir < 0 && y >= y1 - eps)) {
+      const t = (y - y0) / (y1 - y0), x = x0 + (x1 - x0) * t;
+      if (t >= -eps && t <= 1 + eps && blockedEdge('py', l, Math.round(x), Math.floor(y), allowDoor)) return true;
+      y += dir;
+    }
+  }
+  return false;
+}
+function los(l, x0, y0, x1, y1) { return !crossesWall(l, x0, y0, x1, y1, false); }
+function doorCells(it, e) {
+  const a = [it.cx, it.cy], b = e.anchor.edge === 'px' ? [it.cx + 1, it.cy] : [it.cx, it.cy + 1];
+  const W = world(), ka = it.l + ',' + a[0] + ',' + a[1], kb = it.l + ',' + b[0] + ',' + b[1];
+  const aIn = W.interior.has(ka) || W.houses.has(ka), bIn = W.interior.has(kb) || W.houses.has(kb);
+  if (aIn && !bIn) return { out: b, inn: a }; if (bIn && !aIn) return { out: a, inn: b };
+  return { out: b, inn: a };
+}
+function nearestDoor(it) {
+  let best = null;
+  for (const d of world().doors) {
+    if (d.l !== it.l) continue;
+    const e = byId[d.id], c = doorCells(d, e);
+    const dist = Math.hypot(it.cx - c.out[0], it.cy - c.out[1]) + (doorKind(e) === 1 ? .4 : 0);
+    if (!best || dist < best.dist) best = { it: d, e, out: c.out, inn: c.inn, dist };
+  }
+  return best;
+}
+function closeDoor(it) {
+  if (!it) return false;
+  const nid = it.id.replace('_open', '_closed');
+  if (nid !== it.id && byId[nid]) { it.id = nid; ver++; dirtyAuto(); sim.W = null; cacheVer = -1; return true; }
+  return false;
+}
+function dirFrom(dx, dy) { return ((Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) + 1) + 16) % 8; }
+function setMoveAnim(it, e, speed, moving) {
+  if (!e.anims) return;
+  if (!moving) { it.st.anim = e.anims.idle ? 'idle' : (e.anims.still ? 'still' : it.st.anim); it.st.fps = 0; return; }
+  if (speed > 1.55 && e.anims.run) { it.st.anim = 'run'; it.st.fps = e.anims.run.fps; }
+  else if (e.anims.walk) { it.st.anim = 'walk'; it.st.fps = Math.max(5, (e.anims.walk.fps || 8) * (speed < .7 ? .7 : 1)); }
+  else if (e.anims.all) it.st.anim = 'all';
+}
+function cellOk(it, a, x, y) {
+  const W = world(), k = it.l + ',' + Math.round(x) + ',' + Math.round(y);
+  if (a.house && W.houses.get(k) !== a.house) return false;
+  if (W.floors.size && !W.floors.has(k)) return false;
+  return true;
+}
+function bumpNear(it, x, y) {
+  for (const o of S.items) {
+    if (o.uid === it.uid || o.l !== it.l) continue;
+    const e = byId[o.id]; if (!e || isActorE(e) || e.kind === 'wall' || e.kind === 'light' || e.kind === 'decal' || e.kind === 'ui') continue;
+    const r = e.category === 'Vehicles' ? 1.25 : .75;
+    if (Math.hypot(o.cx - x, o.cy - y) >= r) continue;
+    if (clockT - (sim.bumpAt.get(o.uid) || -9) < 2.4) continue;
+    sim.bumpAt.set(o.uid, clockT); poke(o.uid, e.category === 'Vehicles' ? 3.2 : 2.4);
+  }
+}
+function tryMove(it, a, nx, ny, opts) {
+  if (crossesWall(it.l, it.cx, it.cy, nx, ny, opts && opts.allowDoor)) return false;
+  if (!(opts && opts.allowDoor) && !cellOk(it, a, nx, ny) && !cellOk(it, a, it.cx, it.cy)) return false;
+  if (a.house && !cellOk(it, a, nx, ny) && !(opts && opts.allowDoor)) return false;
+  bumpNear(it, nx, ny);
+  it.cx = nx; it.cy = ny; return true;
+}
+function moveToward(it, a, tx, ty, speed, dt, opts) {
+  const e = byId[it.id], dx = tx - it.cx, dy = ty - it.cy, dist = Math.hypot(dx, dy);
+  if (dist < .08) { setMoveAnim(it, e, speed, false); return true; }
+  const step = Math.min(dist, speed * dt), ux = dx / dist, uy = dy / dist;
+  const nx = it.cx + ux * step, ny = it.cy + uy * step;
+  let ok = tryMove(it, a, nx, ny, opts);
+  if (!ok) ok = tryMove(it, a, it.cx + ux * step, it.cy, opts) || tryMove(it, a, it.cx, it.cy + uy * step, opts);
+  if (ok) { if (e.dirs8) it.st.dir = dirFrom(dx, dy); setMoveAnim(it, e, speed, true); }
+  else setMoveAnim(it, e, speed, false);
+  return dist - step < .08 && ok;
+}
+function pickWander(it, a, radius) {
+  for (let i = 0; i < 18; i++) {
+    const tx = Math.round(it.cx + (Math.random() * 2 - 1) * radius), ty = Math.round(it.cy + (Math.random() * 2 - 1) * radius);
+    if (tx === Math.round(it.cx) && ty === Math.round(it.cy)) continue;
+    if (!cellOk(it, a, tx, ty)) continue;
+    if (crossesWall(it.l, it.cx, it.cy, tx, ty, false) && Math.hypot(tx - it.cx, ty - it.cy) < 1.2) continue;
+    a.tx = tx; a.ty = ty; return true;
+  }
+  a.tx = it.cx; a.ty = it.cy; return false;
+}
+function actOf(it) {
+  let a = sim.act.get(it.uid);
+  if (!a) {
+    const e = byId[it.id], role = isZombieE(e) ? 'z' : 'h';
+    const k = it.l + ',' + Math.round(it.cx) + ',' + Math.round(it.cy), hid = world().houses.get(k);
+    a = { role, mode: role === 'h' && hid ? 'inside' : 'wander', tx: it.cx, ty: it.cy, wait: Math.random() * 1.2, house: role === 'h' && hid ? hid : 0, phase: '' };
+    sim.act.set(it.uid, a);
+  }
+  return a;
+}
+function dropActor(it) {
+  it.cx = Math.round(it.cx * 2) / 2; it.cy = Math.round(it.cy * 2) / 2;
+  sim.held = 0;
+  const a = actOf(it), k = it.l + ',' + Math.round(it.cx) + ',' + Math.round(it.cy), hid = world().houses.get(k);
+  a.tx = it.cx; a.ty = it.cy; a.wait = .15; a.phase = '';
+  if (a.role === 'h' && hid) { a.house = hid; a.mode = 'inside'; } else { a.house = 0; a.mode = 'wander'; }
+  cacheVer = -1;
+}
+function stepHuman(it, e, a, dt, zombies) {
+  if (a.mode !== 'inside') {
+    let threat = null, best = 9e9;
+    for (const z of zombies) {
+      if (z.it.l !== it.l) continue;
+      const d = Math.hypot(z.it.cx - it.cx, z.it.cy - it.cy);
+      if (d <= 3 && d < best) { best = d; threat = z; }
+    }
+    if (threat) {
+      const door = nearestDoor(it);
+      if (door) { a.mode = 'flee'; a.doorUid = door.it.uid; a.out = door.out; a.inn = door.inn; a.phase = 'toDoor'; a.tx = door.out[0]; a.ty = door.out[1]; }
+    }
+  }
+  if (a.mode === 'flee') {
+    if (a.phase === 'toDoor') {
+      if (moveToward(it, a, a.tx, a.ty, 2.25, dt, { allowDoor: true })) { a.phase = 'enter'; a.tx = a.inn[0]; a.ty = a.inn[1]; }
+    } else if (a.phase === 'enter') {
+      if (moveToward(it, a, a.tx, a.ty, 2.0, dt, { allowDoor: true })) {
+        const door = S.items.find(i => i.uid === a.doorUid); closeDoor(door);
+        const k = it.l + ',' + Math.round(it.cx) + ',' + Math.round(it.cy);
+        a.house = world().houses.get(k) || 1; a.mode = 'inside'; a.phase = ''; a.wait = .4; pickWander(it, a, 2);
+      }
+    }
+    return;
+  }
+  if (a.mode === 'inside' || a.mode === 'wander' || a.mode === 'idle') {
+    const spd = a.mode === 'inside' ? .7 : .85;
+    a.wait -= dt;
+    if (Math.hypot(it.cx - a.tx, it.cy - a.ty) >= .12) {
+      if (moveToward(it, a, a.tx, a.ty, spd, dt, {}) === false && crossesWall(it.l, it.cx, it.cy, a.tx, a.ty, false)) { pickWander(it, a, a.house ? 2 : 3); }
+    } else {
+      setMoveAnim(it, e, spd, false);
+      if (a.wait <= 0) {
+        if (a.mode !== 'inside' && Math.random() < .4) { a.mode = 'idle'; a.wait = 1.2 + Math.random() * 2.8; }
+        else { if (a.mode === 'idle') a.mode = 'wander'; pickWander(it, a, a.house ? 2.2 : 3.2); a.wait = 1.5 + Math.random() * 3; }
+      }
+    }
+  }
+}
+function stepZombie(it, e, a, dt, humans) {
+  let prey = null, best = 9e9;
+  for (const h of humans) {
+    if (h.it.l !== it.l) continue;
+    const d = Math.hypot(h.it.cx - it.cx, h.it.cy - it.cy);
+    if (d <= 6 && d < best && los(it.l, it.cx, it.cy, h.it.cx, h.it.cy)) { best = d; prey = h; }
+  }
+  if (prey) {
+    a.mode = 'chase'; a.tx = prey.it.cx; a.ty = prey.it.cy;
+    const lurch = .38 + .42 * Math.abs(Math.sin(clockT * 3.1 + it.uid));
+    moveToward(it, a, a.tx, a.ty, lurch, dt, {});
+    return;
+  }
+  a.mode = 'wander'; a.wait -= dt;
+  if (Math.hypot(it.cx - a.tx, it.cy - a.ty) >= .12) {
+    const spd = .42 + .18 * Math.abs(Math.sin(clockT * 2.3 + it.uid * .7));
+    const arrived = moveToward(it, a, a.tx, a.ty, spd, dt, {});
+    if (!arrived && a.wait < -1) { pickWander(it, a, 4); a.wait = 2; }
+  } else {
+    setMoveAnim(it, e, 0, false);
+    if (a.wait <= 0) { pickWander(it, a, 4.5); a.wait = 2 + Math.random() * 4; }
+  }
+}
+function simStep(dt) {
+  if (!sim.on || dt <= 0) return;
+  world();
+  const zombies = [], humans = [];
+  for (const it of S.items) {
+    const e = byId[it.id]; if (!e || !isActorE(e) || sim.held === it.uid) continue;
+    const a = actOf(it); (a.role === 'z' ? zombies : humans).push({ it, e, a });
+  }
+  for (const h of humans) stepHuman(h.it, h.e, h.a, dt, zombies);
+  for (const z of zombies) stepZombie(z.it, z.e, z.a, dt, humans);
+  cacheVer = -1;
+}
+function setSim(on) {
+  sim.on = !!on; const b = $('#btnSim'); if (!b) return;
+  b.textContent = sim.on ? '❚❚' : '▶'; b.classList.toggle('on', sim.on);
+  b.title = sim.on ? 'Pause the zombies and survivors (P)' : 'Play the zombies and survivors (P)';
+}
+
+
 const hist = [], redo = [];
 const snapS = () => JSON.stringify({ t: S.tiles, i: S.items, u: S.uid });
-function restoreS(js) { const o = JSON.parse(js); S = { tiles: o.t, items: o.i, uid: o.u }; ver++; if (sel && !S.items.find(i => i.uid === sel)) select(null); }
+function restoreS(js) { const o = JSON.parse(js); S = { tiles: o.t, items: o.i, uid: o.u }; ver++; sim.act.clear(); sim.W = null; sim.held = 0; if (sel && !S.items.find(i => i.uid === sel)) select(null); }
 function pushHist(before) { hist.push(before); if (hist.length > 150) hist.shift(); redo.length = 0; ver++; dirtyAuto(); }
 function undo() { if (!hist.length) return; redo.push(snapS()); restoreS(hist.pop()); dirtyAuto(); }
 function redoF() { if (!redo.length) return; hist.push(snapS()); restoreS(redo.pop()); dirtyAuto(); }
@@ -125,14 +394,15 @@ function buildDraw() {
   for (const k in S.tiles) {
     const e = byId[S.tiles[k]]; if (!e) continue; const [l, cx, cy, layer] = k.split('|');
     const [wx, wy] = c2w(+cx, +cy), roof = layer === 'r';
-    L.push({ e, st: TST, l: +l, cls: roof ? 3 : 0, sy: wy, sx: wx, nx: wx, ny: wy - 48 * l - (roof ? 40 : 0), tile: true, key: k, roof });
+    L.push({ e, st: TST, l: +l, sl: +l, cls: roof ? 3 : 0, sy: wy, sx: wx, nx: wx, ny: wy - 48 * l - (roof ? 40 : 0), tile: true, key: k, roof });
   }
   for (const it of S.items) {
     const e = byId[it.id]; if (!e) continue; const [nx, ny] = nodeW(e, it);
     let cls = 2; if (e.kind === 'decal') cls = 1; else if (e.kind === 'roof') cls = 4; else if (e.kind === 'light') cls = 5;
-    L.push({ e, st: it.st, l: it.l, cls, sy: ny, sx: nx, nx, ny: ny - 48 * it.l, it, flip: !!it.f, roof: cls === 4, light: cls === 5 });
+    const held = sim.held === it.uid, actor = isActorE(e);
+    L.push({ e, st: it.st, l: it.l, sl: held ? 99 : it.l, cls, sy: ny, sx: nx, nx, ny: ny - 48 * it.l, it, flip: !!it.f, roof: cls === 4, light: cls === 5, actor, held });
   }
-  L.sort((a, b) => a.l - b.l || a.cls - b.cls || a.sy - b.sy || a.sx - b.sx || ((a.it && a.it.uid) || 0) - ((b.it && b.it.uid) || 0));
+  L.sort((a, b) => (a.sl ?? a.l) - (b.sl ?? b.l) || a.cls - b.cls || a.sy - b.sy || a.sx - b.sx || ((a.it && a.it.uid) || 0) - ((b.it && b.it.uid) || 0));
   return L;
 }
 const getDraw = () => { if (cacheVer !== ver) { cache = buildDraw(); cacheVer = ver; } return cache; };
@@ -198,7 +468,7 @@ function hitAt(px, py, tiles) {
     const [rx, ry, rw, rh] = dRect(d), sx = cam.x + rx * z, sy = cam.y + ry * z;
     if (px < sx || py < sy || px >= sx + rw * z || py >= sy + rh * z) continue;
     if (d.e.layered) return d;
-    const sp = frameSpec(d.e, d.st, clockT); const im = img(sp.file); if (!ok(im)) continue;
+    const sp = frameSpec(d.e, d.st, d.actor ? clockT : 0); const im = img(sp.file); if (!ok(im)) continue;
     let fx = Math.floor((px - sx) / z); if (d.flip) fx = rw - 1 - fx; const fy = Math.floor((py - sy) / z);
     if (alphaAt(im, sp.sx + fx, sp.sy + fy) > 24) return d;
   }
@@ -228,17 +498,48 @@ function render(ctx, W, H, c, o) {
   const z = c.z; ctx.setTransform(1, 0, 0, 1, 0, 0);
   if (o.bg) { ctx.fillStyle = o.bg; ctx.fillRect(0, 0, W, H); } else ctx.clearRect(0, 0, W, H);
   ctx.imageSmoothingEnabled = false;
-  const L = getDraw(), t = clockT;
+  const L = getDraw(), t = clockT, haz = [];
   for (const d of L) {
     if (d.light || (d.roof && !showRoof)) continue;
     const nx = c.x + d.nx * z, ny = c.y + d.ny * z;
     if (nx < -400 * z || ny < -400 * z || nx > W + 400 * z || ny > H + 400 * z) continue;
-    drawNode(ctx, d.e, d.st, t + (d.it ? d.it.uid * .137 : 0), nx, ny, z, d.flip);
+    let tt = t, st = d.st, ox = 0, oy = 0;
+    const fx = d.it ? fxOn(d.it.uid) : null;
+    if (d.it && !d.actor) {
+      if (fx) {
+        tt = t - fx.t0;
+        if (d.e.frameMode === 'state') st = { ...d.st, cycle: true, fps: 6 };
+        else if (d.e.frameMode === 'facing') tt = 0;
+        ox = Math.sin(tt * 45) * 2.2 * z * Math.max(0, 1 - tt / .7);
+        if (d.e.category === 'Vehicles') haz.push({ x: nx + ox, y: ny, col: d.st.col || 0, tt });
+      } else tt = 0;
+    } else if (d.actor) {
+      tt = t + d.it.uid * .137;
+      if (fx) { const q = t - fx.t0; oy -= Math.abs(Math.sin(q * 9)) * 10 * z * Math.max(0, 1 - q / fx.dur); }
+      if (d.held) {
+        ctx.fillStyle = 'rgba(0,0,0,.4)'; ctx.beginPath(); ctx.ellipse(nx, ny, 15 * z, 6.5 * z, 0, 0, 7); ctx.fill();
+        oy -= (16 + Math.sin(t * 6) * 1.5) * z;
+      }
+    }
+    drawNode(ctx, d.e, st, tt, nx + ox, ny + oy, z, d.flip);
   }
   if (night) { ctx.globalCompositeOperation = 'multiply'; ctx.fillStyle = '#46568c'; ctx.fillRect(0, 0, W, H); ctx.globalCompositeOperation = 'source-over'; }
-  ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = night ? 1 : .22;
-  for (const d of L) if (d.light) drawNode(ctx, d.e, d.st, t, c.x + d.nx * z, c.y + d.ny * z, z, d.flip);
-  ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+  ctx.globalCompositeOperation = 'lighter';
+  for (const d of L) if (d.light) {
+    const fx = d.it && fxOn(d.it.uid); ctx.globalAlpha = (night ? 1 : .22) * (fx ? (Math.sin((t - fx.t0) * 28) > 0 ? 1 : .15) : 1);
+    drawNode(ctx, d.e, d.st, t, c.x + d.nx * z, c.y + d.ny * z, z, d.flip);
+  }
+  ctx.globalAlpha = 1;
+  for (const h of haz) {
+    if (Math.floor(h.tt * 5) % 2) continue;
+    const u = (h.col & 1) ? [-.894, .447] : [.894, .447];
+    for (const sgn of [-1, 1]) {
+      const gx = h.x + u[0] * 29 * z * sgn, gy = h.y + (u[1] * 29 * sgn - 15) * z, g = ctx.createRadialGradient(gx, gy, 0, gx, gy, 17 * z);
+      g.addColorStop(0, 'rgba(255,240,170,.95)'); g.addColorStop(.35, 'rgba(255,170,40,.6)'); g.addColorStop(1, 'rgba(255,140,0,0)');
+      ctx.fillStyle = g; ctx.fillRect(gx - 17 * z, gy - 17 * z, 34 * z, 34 * z);
+    }
+  }
+  ctx.globalCompositeOperation = 'source-over';
   if (!o.ui) return;
   if (showGrid) drawGrid(ctx, W, H, c, storey);
   const pv = drag || (tool === 'stamp' && pick);
@@ -260,6 +561,7 @@ function render(ctx, W, H, c, o) {
       if (fp[0] * fp[1] > 1 && !isTile(pe) && pe.anchor.dx !== 0) diamond(ctx, c, res.cx + (fp[0] > 1 ? 1 : 0), res.cy + (fp[1] > 1 ? 1 : 0), lvl, 0, 0, 'rgba(217,164,65,.6)', null);
     }
   }
+  if (sim.held) { const hi = S.items.find(i => i.uid === sim.held); if (hi) diamond(ctx, c, Math.round(hi.cx), Math.round(hi.cy), hi.l, 0, 0, '#5fb3a1', 'rgba(95,179,161,.18)'); }
   if (sel) {
     const d = L.find(x => x.it && x.it.uid === sel);
     if (d) { const [rx, ry, rw, rh] = dRect(d); ctx.setLineDash([6 * DPR, 4 * DPR]); ctx.strokeStyle = '#5fb3a1'; ctx.lineWidth = 2 * DPR; ctx.strokeRect(Math.round(c.x + rx * z) + .5, Math.round(c.y + ry * z) + .5, rw * z, rh * z); ctx.setLineDash([]); diamond(ctx, c, d.it.cx, d.it.cy, d.l, 0, 0, '#5fb3a1', null); }
@@ -425,7 +727,7 @@ function select(uid) {
 }
 function setTool(t) {
   tool = t; document.querySelectorAll('#tools button').forEach(b => b.classList.toggle('on', b.dataset.tool === t));
-  cv.style.cursor = t === 'pan' ? 'grab' : t === 'select' ? 'default' : 'crosshair'; updateSelbar();
+  cv.style.cursor = t === 'pan' ? 'grab' : t === 'select' ? 'default' : t === 'poke' ? 'pointer' : 'crosshair'; updateSelbar();
 }
 function updateSelbar() {
   const bar = $('#selbar'), show = !!sel || (tool === 'stamp' && !!pick);
@@ -457,6 +759,7 @@ const cv = $('#map'), mctx = cv.getContext('2d');
 const stage = $('#stage');
 function resize() { cv.width = Math.round(stage.clientWidth * DPR); cv.height = Math.round(stage.clientHeight * DPR); }
 new ResizeObserver(resize).observe(stage);
+let lastTap = { uid: 0, t: 0, x: 0, y: 0 };
 const ptrs = new Map(); let gest = null, stroke = null, spaceDown = false;
 const local = ev => { const r = cv.getBoundingClientRect(); return { x: ev.clientX - r.left, y: ev.clientY - r.top }; };
 function endStrokeCommit() { if (stroke && snapS() !== stroke.before) pushHist(stroke.before); stroke = null; }
@@ -479,12 +782,22 @@ cv.addEventListener('pointerdown', ev => {
   if (ptrs.size === 2) { cancelStroke(); const [a, b] = [...ptrs.values()]; gest = { type: 'pinch', d: Math.hypot(a.x - b.x, a.y - b.y), z: cam.z, cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2, camx: cam.x, camy: cam.y }; return; }
   if (ptrs.size > 2) return;
   if (ev.button === 1 || ev.button === 2 || spaceDown || tool === 'pan') { gest = { type: 'pan', sx: p.x, sy: p.y, camx: cam.x, camy: cam.y }; cv.style.cursor = 'grabbing'; return; }
+  if (tool === 'poke') {
+    const d = hitAt(p.x, p.y, false);
+    if (d && d.it) { poke(d.it.uid, d.actor ? .7 : 3); gest = { type: 'none' }; } else gest = { type: 'pan', sx: p.x, sy: p.y, camx: cam.x, camy: cam.y };
+    return;
+  }
   if (tool === 'select') {
     const d = hitAt(p.x, p.y, false);
+    const nowT = performance.now();
+    if (d && d.it && lastTap.uid === d.it.uid && nowT - lastTap.t < 380 && Math.hypot(p.x - lastTap.x, p.y - lastTap.y) < 14) {
+      poke(d.it.uid, d.actor ? .7 : 3); lastTap.t = 0; gest = { type: 'none' }; return;
+    }
+    lastTap = d && d.it ? { uid: d.it.uid, t: nowT, x: p.x, y: p.y } : { uid: 0, t: 0, x: 0, y: 0 };
     if (d) {
       select(d.it.uid); const e = d.e, [rx, ry] = (() => { const [x, y] = c2w(d.it.cx, d.it.cy); return e.anchor.type === 'edge' ? [x + (e.anchor.edge === 'px' ? 16 : -16), y + 8] : [x, y]; })();
       const [lx, ly] = locOf(p.x, p.y, e, d.it.l); stroke = { before: snapS() };
-      gest = { type: 'move', it: d.it, gx: lx - rx, gy: ly - ry };
+      gest = { type: 'move', it: d.it, gx: lx - rx, gy: ly - ry, actor: d.actor, p0: p, lifted: false };
     } else gest = { type: 'pan', sx: p.x, sy: p.y, camx: cam.x, camy: cam.y, tap: true };
   } else if (tool === 'stamp') {
     if (!pick) { toast('Pick an asset in the catalog first'); return; }
@@ -503,6 +816,14 @@ cv.addEventListener('pointermove', ev => {
     cam.x = gest.camx + p.x - gest.sx; cam.y = gest.camy + p.y - gest.sy;
   } else if (gest.type === 'move') {
     const it = gest.it, e = byId[it.id], [lx, ly] = locOf(p.x, p.y, e, it.l);
+    if (gest.actor) {
+      if (!gest.lifted) {
+        if (Math.hypot(p.x - gest.p0.x, p.y - gest.p0.y) < 6) return;
+        gest.lifted = true; sim.held = it.uid; sim.act.delete(it.uid);
+        it.st.anim = e.anims && e.anims.idle ? 'idle' : (it.st.anim || 'walk'); cacheVer = -1;
+      }
+      const [fx, fy] = w2c(lx - gest.gx, ly - gest.gy); it.cx = fx; it.cy = fy; cacheVer = -1; return;
+    }
     const [rx, ry] = [lx - gest.gx, ly - gest.gy], res = placeSnap(e, rx, ry);
     if (res.e.id !== it.id || res.cx !== it.cx || res.cy !== it.cy) { it.id = res.e.id; it.cx = res.cx; it.cy = res.cy; ver++; dirtyAuto(); }
   } else if (gest.type === 'paint') { lineSteps(gest.last, p, q => paintAt(q)); gest.last = p; }
@@ -512,6 +833,7 @@ function pointerEnd(ev) {
   ptrs.delete(ev.pointerId);
   if (gest && gest.type === 'pinch') { if (ptrs.size < 2) gest = null; return; }
   if (gest && gest.tap && gest.type === 'pan') select(null);
+  if (gest && gest.type === 'move' && gest.lifted) dropActor(gest.it);
   if (gest && gest.type === 'paint' && stroke && stroke.firstUid && tool === 'stamp' && false) select(stroke.firstUid);
   endStrokeCommit(); gest = null; setTool(tool);
 }
@@ -584,6 +906,7 @@ $('#btnInsp').onclick = () => { const b = document.body.classList; b.toggle('noI
 $('#catClose').onclick = () => document.body.classList.add('noCat');
 $('#scrim').addEventListener('pointerdown', () => document.body.classList.add('noCat', 'noInsp'));
 $('#btnFit').onclick = fit;
+$('#btnSim').onclick = () => { setSim(!sim.on); toast(sim.on ? 'Sim running' : 'Sim paused'); };
 function focusActors() {
   const pts = S.items.filter(i => { const e = byId[i.id]; return e && (e.category === 'Zombies' || e.category === 'Characters'); }).map(i => c2w(i.cx, i.cy));
   if (!pts.length) return;
@@ -609,7 +932,7 @@ window.addEventListener('keydown', ev => {
   if (ev.ctrlKey || ev.metaKey) return;
   if (k === 'v') setTool('select'); else if (k === 'b') setTool('stamp'); else if (k === 'e') setTool('erase'); else if (k === 'h') setTool('pan'); else if (k === 'k') setTool('poke');
   else if (k === 'r') rotateCur(); else if (k === 'f') mirrorCur(); else if (k === 'g') $('#btnGrid').click(); else if (k === 'n') $('#btnNight').click();
-  else if (k === 'c') $('#btnCat').click(); else if (k === 'i') $('#btnInsp').click();
+  else if (k === 'c') $('#btnCat').click(); else if (k === 'i') $('#btnInsp').click(); else if (k === 'p') { setSim(!sim.on); toast(sim.on ? 'Sim running' : 'Sim paused'); }
   else if (k === 'delete' || k === 'backspace') deleteSel();
   else if (k === 'escape') { select(null); setPick(null); updateSelbar(); }
   else if (sel && k.startsWith('arrow')) {
@@ -671,30 +994,32 @@ function demo() {
   for (let y = 1; y <= 5; y++) P(y === 2 || y === 4 ? 'wall_px_window' : 'wall_px', 2, y);
   for (let x = 3; x <= 8; x++) P(x === 5 ? 'door_py_open' : 'wall_py_cut', x, 5);
   for (let y = 1; y <= 5; y++) P('wall_px_cut', 8, y);
-  for (let x = 12; x <= 13; x++) { P('wall_brick_py', x, 1); P('wall_brick_py_cut', x, 3); }
+  for (let x = 12; x <= 13; x++) { P('wall_brick_py', x, 1); if (x === 12) P('door_brick_py_open', x, 3); else P('wall_brick_py_cut', x, 3); }
   for (let y = 2; y <= 3; y++) { P('wall_brick_px', 11, y); P('wall_brick_px_cut', 13, y); }
   [['fridge_px', 7, 2], ['stove_px', 7, 3], ['sink_px', 7, 4], ['table_px', 5, 3], ['chair_px', 4, 3], ['bookshelf_py', 4, 1], ['tv_px', 4, 4]].forEach(a => P(...a));
   [['tree', 1, 3], ['tree_pine', 1, 6], ['bush', 10, 3], ['mailbox_py', 6, 6], ['hydrant_py', 2, 7], ['trash_can_px', 10, 6], ['bench_py', 13, 6], ['fence_px', 10, 1], ['fence_px', 10, 2], ['dumpster_py', 15, 11], ['crate_px', 15, 4], ['tree', 14, 12], ['tree_dead', 7, 13]].forEach(a => P(...a));
   P('streetlight', 9, 7, { col: 1 }); P('streetlight_glow', 9, 7, { col: 1 }); P('streetlight', 13, 11, { col: 3 });
   P('car_red', 10, 8, { col: 0 }); P('car_blue', 12, 10, { col: 2 }); P('car_beige', 6.5, 9.5, { col: 0 });
   P('generator_px_run', 14, 7); P('tall_grass_a_rustle', 1, 10); P('tall_grass_b_rustle', 2, 11); P('tall_grass_c', 3, 12);
-  P('survivor_layered', 6, 7, { anim: 'walk', dir: 2 }); P('survivor_commuter', 5, 6, { anim: 'idle', dir: 3 }); P('survivor_worker', 7, 6, { anim: 'swing_2h', dir: 1 });
-  P('zombie_office_walk', 9, 9, { anim: 'walk', dir: 5 }); P('zombie_flannel_walk', 3, 9, { anim: 'walk', dir: 7 }); P('zombie_nurse_walk', 7, 10, { anim: 'walk', dir: 4 });
+  P('survivor_layered', 6, 7, { anim: 'idle', dir: 3 }); P('survivor_worker', 4, 6.5, { anim: 'idle', dir: 2 }); P('survivor/baked_commuter', 13, 6, { anim: 'idle', dir: 3 });
+  P('zombie_office_walk', 7, 9.4, { anim: 'walk', dir: 6 }); P('zombie_flannel_walk', 14, 9, { anim: 'walk', dir: 7 }); P('zombie_nurse_walk', 1, 10, { anim: 'walk', dir: 4 });
   P('corpse_player', 8, 10, { col: 0 }); P('blood_pool_medium', 9.5, 10.5); P('blood_pool_small', 5.5, 7.5);
-  ver++;
+  ver++; sim.act.clear(); sim.W = null; sim.held = 0; sim.fx.clear();
 }
 
 /* ---------- main loop ---------- */
 let last = 0, frameN = 0;
 function loop(ts) {
   clockT = ts / 1000; frameN++;
+  const sdt = Math.min(.05, (ts - (loop.prev || ts)) / 1000); loop.prev = ts;
+  if (sim.on && sdt > 0) simStep(sdt);
   if (ts - last > 30) {
     last = ts;
     render(mctx, cv.width, cv.height, { x: cam.x * DPR, y: cam.y * DPR, z: cam.z * DPR }, { bg: '#15181d', ui: true });
     drawThumbs(clockT); drawPreview(clockT);
     if (autosaveT && ts > autosaveT) { autosaveT = 0; try { localStorage.setItem(LS_AUTO, JSON.stringify(toJSON())); } catch (e) {} }
     if (frameN % 6 === 0) {
-      let s = `${tool}`; if (hover) { const [fx, fy] = w2c((hover.x - cam.x) / cam.z, (hover.y - cam.y) / cam.z + 48 * storey); s += ` · cell ${Math.round(fx)},${Math.round(fy)}`; }
+      let s = `${tool}${sim.on ? '' : ' · paused'}`; if (hover) { const [fx, fy] = w2c((hover.x - cam.x) / cam.z, (hover.y - cam.y) / cam.z + 48 * storey); s += ` · cell ${Math.round(fx)},${Math.round(fy)}`; }
       $('#status').textContent = `${s} · ${cam.z.toFixed(1)}× · ${S.items.length} pieces, ${Object.keys(S.tiles).length} tiles${pick ? ' · placing ' + pick.e.name : ''}`;
     }
   }
@@ -707,6 +1032,6 @@ applyNarrow(); mqNarrow.addEventListener('change', () => { applyNarrow(); resize
 resize(); fit(); if (isNar()) focusActors(); setTool('select'); renderInsp();
 const hint = $('#hint'); hint.textContent = isNar() ? '☰ opens the asset catalog · drag people to move them · double-tap a piece to poke it' : 'Drag assets from the catalog onto the grid · drag people to move them · wheel/pinch to zoom';
 hint.classList.add('show'); setTimeout(() => hint.classList.remove('show'), 6500);
-window.AB = { manifest: man, get state() { return S; }, cam, byId, placeSnap, c2w, cellToScreen: (cx, cy, l = 0) => { const [x, y] = c2w(cx, cy), r = cv.getBoundingClientRect(); return { x: r.left + cam.x + x * cam.z, y: r.top + cam.y + (y - 48 * l) * cam.z }; }, imgErrors, get clock() { return clockT; }, demo, setTool, frameSpec, snapS, isNar, applyNarrow, ver: 'map-builder-ui-v2' };
+window.AB = { ver: 'map-builder-sim-v3', sim, simStep, setSim, poke, fxOn, isActorE, isZombieE, isHumanE, buildWorld, dropActor, bumpNear, closeDoor, manifest: man, get state() { return S; }, cam, byId, placeSnap, c2w, cellToScreen: (cx, cy, l = 0) => { const [x, y] = c2w(cx, cy), r = cv.getBoundingClientRect(); return { x: r.left + cam.x + x * cam.z, y: r.top + cam.y + (y - 48 * l) * cam.z }; }, imgErrors, get clock() { return clockT; }, demo, setTool, frameSpec, snapS, isNar, applyNarrow };
 requestAnimationFrame(loop);
 })();
